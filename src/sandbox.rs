@@ -384,8 +384,10 @@ mod tests {
         // WASI errno for "bad file descriptor".
         const EBADF: i32 = 8;
 
-        // SAFETY: only adds a variable; other tests don't depend on it.
-        unsafe { std::env::set_var("NU_DISCORD_BOT_SECRET_TEST", "hunter2") };
+        // The test process has environment variables (PATH at least) and the
+        // guest must see none. (No set_var here: changing the environment
+        // while other test threads read it is undefined behaviour on Unix.)
+        assert!(std::env::vars_os().next().is_some());
 
         let engine = Engine::default();
         let module = Module::new(&engine, GUEST).unwrap();
@@ -634,11 +636,15 @@ mod tests {
 
     #[test]
     fn host_environment_is_invisible() {
-        // SAFETY: only adds a variable; other tests don't depend on it.
-        unsafe { std::env::set_var("NU_DISCORD_BOT_SECRET_TEST", "hunter2") };
-        let out = ok("$env | to nuon");
-        assert!(!out.contains("hunter2"), "{out}");
-        assert!(!out.contains("NU_DISCORD_BOT_SECRET_TEST"), "{out}");
+        // The test process has environment variables (PATH at least); none
+        // of them show up. (No set_var here: changing the environment while
+        // other test threads read it is undefined behaviour on Unix.)
+        assert!(std::env::vars_os().next().is_some());
+        assert_eq!(
+            ok("$env | columns | str join ','").trim(),
+            "HOME,NU_VERSION,PWD,config"
+        );
+        assert_eq!(ok("[$env.HOME $env.PWD] | str join ','").trim(), "/,/");
     }
 
     /// The memory cap is reported as such however the guest then fails,
