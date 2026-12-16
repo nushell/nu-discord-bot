@@ -128,3 +128,5 @@ service as `NT AUTHORITY\LocalService`.
 | `/nu` doesn't show up in Discord | Check the log for `Registered the /nu command.` If it's there, reload Discord (Ctrl+R). If the bot was invited without the `applications.commands` scope, invite it again with the URL in the README. |
 | `/nu` says "The application did not respond" | The bot isn't running or isn't connected. Check `logs\bot.log`. |
 | Build fails mentioning `wasm32-wasip1` or a missing `std` | Run `rustup target add wasm32-wasip1`. |
+| `error: NU_BOT_... is not a valid whole number` (or `is too large`) | A setting in `.env` has a typo. The bot doesn't fall back to the default; fix the value. |
+| `error: a test run failed with these settings` | The limits in `.env` are too tight for anything to run: a memory cap too small, a timeout too short or a table width too narrow. |

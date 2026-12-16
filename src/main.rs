@@ -185,14 +185,22 @@ impl EventHandler for Handler {
     }
 }
 
+/// Read a whole number from the environment, or use the default if it isn't
+/// set. A value that doesn't parse stops the bot rather than being ignored.
 fn env_parse<T: std::str::FromStr>(name: &str, default: T) -> T {
     match env::var(name) {
-        Ok(val) => val.parse().unwrap_or_else(|_| {
-            eprintln!("warning: could not parse {name}={val:?}, using the default");
-            default
-        }),
+        Ok(val) => val
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| fail(&format!("{name}={val:?} is not a valid whole number."))),
         Err(_) => default,
     }
+}
+
+/// Stop the bot with an error message, before it connects to Discord.
+fn fail(message: &str) -> ! {
+    eprintln!("error: {message}");
+    std::process::exit(1);
 }
 
 fn main() {
@@ -207,15 +215,17 @@ fn main() {
     // SAFETY: no other threads exist yet; the async runtime is started below.
     unsafe { env::remove_var("DISCORD_TOKEN") };
 
+    const MIB: usize = 1024 * 1024;
     let defaults = Limits::default();
+    let memory_mb: usize = env_parse("NU_BOT_MEMORY_MB", defaults.memory_bytes / MIB);
     let limits = Limits {
         timeout: Duration::from_millis(env_parse(
             "NU_BOT_TIMEOUT_MS",
             defaults.timeout.as_millis() as u64,
         )),
-        memory_bytes: env_parse("NU_BOT_MEMORY_MB", defaults.memory_bytes / (1024 * 1024))
-            * 1024
-            * 1024,
+        memory_bytes: memory_mb
+            .checked_mul(MIB)
+            .unwrap_or_else(|| fail(&format!("NU_BOT_MEMORY_MB={memory_mb} is too large."))),
         table_width: env_parse("NU_BOT_TABLE_WIDTH", defaults.table_width),
     };
 
@@ -223,6 +233,15 @@ fn main() {
     let started = std::time::Instant::now();
     let sandbox = Sandbox::new().expect("failed to compile the nushell sandbox");
     println!("Sandbox ready in {:.1?}.", started.elapsed());
+    // Limits too tight for anything to run (a tiny memory cap or timeout)
+    // would make every command fail. Find out now instead.
+    match sandbox.run("[[ok]; [yes]]", &limits) {
+        Ok(out) if out.contains("yes") => {}
+        result => fail(&format!(
+            "a test run failed with these settings ({result:?}). \
+             Check NU_BOT_TIMEOUT_MS, NU_BOT_MEMORY_MB and NU_BOT_TABLE_WIDTH."
+        )),
+    }
     let max_concurrent = env_parse("NU_BOT_MAX_CONCURRENT", 4usize).max(1);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()

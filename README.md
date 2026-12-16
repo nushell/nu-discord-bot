@@ -138,6 +138,10 @@ variables work too.
 | `NU_BOT_MAX_CONCURRENT` | `4` | How many evaluations run at once; extra commands wait. Worst-case sandbox memory is `NU_BOT_MEMORY_MB × NU_BOT_MAX_CONCURRENT`. |
 | `NU_BOT_TABLE_WIDTH` | `80` | Width tables are rendered at. Wider tables wrap badly in Discord, especially on mobile. |
 
+The numbers must be whole numbers. The bot refuses to start if one isn't, or if
+a quick test run fails with these limits (a memory cap too small for Nushell to
+start, for example).
+
 ### 3. Build and run
 
 ```sh
