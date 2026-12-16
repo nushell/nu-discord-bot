@@ -2,6 +2,7 @@ mod message;
 mod sandbox;
 
 use std::env;
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -108,9 +109,7 @@ impl Handler {
             return;
         }
         let reply = self.reply_for(&command.user.name, code).await;
-        if let Err(err) = command.edit_response(ctx, reply_message(reply)).await {
-            eprintln!("error sending reply: {err}");
-        }
+        send_reply(move |message| command.edit_response(ctx, message), reply).await;
     }
 
     async fn on_modal(&self, ctx: &Context, modal: &ModalInteraction) {
@@ -132,9 +131,7 @@ impl Handler {
             return;
         }
         let reply = self.reply_for(&modal.user.name, code).await;
-        if let Err(err) = modal.edit_response(ctx, reply_message(reply)).await {
-            eprintln!("error sending reply: {err}");
-        }
+        send_reply(move |message| modal.edit_response(ctx, message), reply).await;
     }
 }
 
@@ -147,6 +144,24 @@ impl Handler {
 /// update, and a code box opened from `/nu` has none.)
 fn thinking() -> CreateInteractionResponse {
     CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new())
+}
+
+/// Shown instead of the reply if Discord won't take it.
+const REPLY_FAILED: &str = "Sorry, the reply couldn't be sent.";
+
+/// Replace "thinking..." with the reply. If Discord rejects it, try once more
+/// with a short message, so the user isn't left looking at "thinking...".
+async fn send_reply<T, F, Fut>(edit: F, reply: String)
+where
+    F: Fn(EditInteractionResponse) -> Fut,
+    Fut: Future<Output = serenity::Result<T>>,
+{
+    if let Err(err) = edit(reply_message(reply)).await {
+        eprintln!("error sending reply: {err}");
+        if let Err(err) = edit(reply_message(REPLY_FAILED.into())).await {
+            eprintln!("error sending the short reply instead: {err}");
+        }
+    }
 }
 
 fn reply_message(reply: String) -> EditInteractionResponse {
