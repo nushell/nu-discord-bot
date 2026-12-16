@@ -346,6 +346,19 @@ mod tests {
     }
 
     #[test]
+    fn experimental_options_are_on() {
+        // All of them, except deprecated ones (only `example`, which does
+        // nothing).
+        let options = "debug experimental-options | where status !~ deprecated";
+        assert_ne!(ok(&format!("{options} | length")).trim(), "0");
+        assert_eq!(
+            ok(&format!("{options} | where not enabled | length")).trim(),
+            "0"
+        );
+        assert!(ok("version | get experimental_options").contains("cell-path-types=true"));
+    }
+
+    #[test]
     fn config_changes_apply_without_colour() {
         let light = ok("$env.config.table.mode = 'light'; [[a]; [1]]");
         assert!(light.contains('─') && !light.contains('╭'), "{light}");

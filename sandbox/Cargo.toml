@@ -28,6 +28,8 @@ nu-command = { version = "0.117.0", default-features = false, features = ["js"] 
 nu-engine = { version = "0.117.0", default-features = false }
 nu-parser = { version = "0.117.0", default-features = false }
 nu-protocol = { version = "0.117.0", default-features = false }
+# Turns on Nushell's experimental options (see src/context.rs).
+nu-experimental = { version = "0.117.0", default-features = false }
 # Used by the sandbox's own in-memory filesystem commands (src/fs_commands.rs).
 # Both are already part of nushell's dependency tree.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

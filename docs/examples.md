@@ -37,6 +37,27 @@ open welcome.txt
 version
 ```
 
+Every one of Nushell's experimental options is on (the deprecated `example`
+does nothing):
+
+```nu
+debug experimental-options | select identifier enabled status
+```
+
+```
+╭───┬─────────────────────────────┬─────────┬────────────────────╮
+│ # │         identifier          │ enabled │       status       │
+├───┼─────────────────────────────┼─────────┼────────────────────┤
+│ 0 │ example                     │ false   │ deprecated-discard │
+│ 1 │ dc-glob                     │ true    │ opt-in             │
+│ 2 │ reorder-cell-paths          │ true    │ opt-out            │
+│ 3 │ pipefail                    │ true    │ opt-out            │
+│ 4 │ enforce-runtime-annotations │ true    │ opt-out            │
+│ 5 │ native-clip                 │ true    │ opt-in             │
+│ 6 │ cell-path-types             │ true    │ opt-in             │
+╰───┴─────────────────────────────┴─────────┴────────────────────╯
+```
+
 `$env` and `$nu` describe the sandbox, not the machine hosting the bot.
 
 ```nu

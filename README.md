@@ -82,6 +82,9 @@ sandbox they describe the sandbox instead:
   file paths, `temp-dir`, `pid` or `current-exe`, since the sandbox has none.
   `$nu` is set when the code starts running, so it can't be used in a `const`
   (`let` works).
+- All of Nushell's experimental options are on, as with
+  `nu --experimental-options all` (deprecated ones stay off).
+  `debug experimental-options` lists them.
 - `version` is Nushell's own. Besides the Nushell version, it shows how the
   sandbox was built: the Rust version, the build time (with its UTC offset) and
   the OS it was compiled on, which is usually the machine hosting the bot.

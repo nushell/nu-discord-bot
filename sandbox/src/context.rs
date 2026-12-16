@@ -37,7 +37,8 @@
 //! The host's environment (including `DISCORD_TOKEN`) is never visible here:
 //! the WebAssembly instance gets an empty environment, and the engine doesn't
 //! import it anyway. `$env` and `$nu` start with sandbox values instead (see
-//! `eval.rs`). `version` is registered. Besides the Nushell version it
+//! `eval.rs`). All of Nushell's experimental options are on (see
+//! `create_sandboxed_context`). `version` is registered. Besides the Nushell version it
 //! reports how the sandbox was built: the Rust version, the build time and the
 //! OS it was compiled on, which is usually the machine hosting the bot.
 
@@ -51,6 +52,13 @@ use nu_protocol::{
 };
 
 pub fn create_sandboxed_context() -> EngineState {
+    // Turn on all of Nushell's experimental options, as
+    // `nu --experimental-options all` does (deprecated ones stay off).
+    // SAFETY: options may only change while starting up, before any code
+    // runs. Every run is a fresh WebAssembly instance, so this is start-up;
+    // the native tests call it repeatedly, always with the same value.
+    unsafe { nu_experimental::set_all(true) };
+
     let mut engine_state = EngineState::new();
 
     // Plain text only: Discord code blocks can't render ANSI escapes.
@@ -195,6 +203,7 @@ pub fn create_sandboxed_context() -> EngineState {
         bind_command! {
             Ast,
             Debug,
+            DebugExperimentalOptions,
             Explain,
             Metadata,
             TimeIt,
