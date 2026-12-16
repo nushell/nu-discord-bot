@@ -26,7 +26,8 @@ use std::thread;
 use std::time::Duration;
 
 use wasmtime::{
-    Config, Engine, InstancePre, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap,
+    Config, Engine, InstancePre, Linker, Module, ResourceLimiter, Store, StoreLimits,
+    StoreLimitsBuilder, Trap,
 };
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
@@ -88,7 +89,60 @@ pub enum EvalError {
 
 struct State {
     wasi: WasiP1Ctx,
+    limits: Limiter,
+}
+
+/// wasmtime's `StoreLimits`, plus a note of whether it ever refused memory.
+/// Once it has, the memory cap is why the guest stopped, whatever error
+/// wasmtime or the guest then reported.
+struct Limiter {
     limits: StoreLimits,
+    memory_refused: bool,
+}
+
+impl ResourceLimiter for Limiter {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let allowed = self.limits.memory_growing(current, desired, maximum);
+        if !matches!(allowed, Ok(true)) {
+            self.memory_refused = true;
+        }
+        allowed
+    }
+
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.memory_refused = true;
+        self.limits.memory_grow_failed(error)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.limits.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.limits.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.limits.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.limits.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.limits.memories()
+    }
 }
 
 /// A compiled sandbox, ready to run code. Cheap to share between threads;
@@ -172,7 +226,10 @@ impl Inner {
             &self.engine,
             State {
                 wasi,
-                limits: store_limits,
+                limits: Limiter {
+                    limits: store_limits,
+                    memory_refused: false,
+                },
             },
         );
         store.limiter(|state| &mut state.limits);
@@ -226,7 +283,9 @@ fn guest_wasi(source: String, stdout: MemoryOutputPipe, table_width: usize) -> W
 }
 
 fn classify(err: wasmtime::Error, store: &Store<State>) -> EvalError {
-    let _ = store;
+    if store.data().limits.memory_refused {
+        return EvalError::OutOfMemory;
+    }
     if let Some(trap) = err.downcast_ref::<Trap>() {
         return match trap {
             Trap::Interrupt => EvalError::Timeout,
@@ -238,12 +297,7 @@ fn classify(err: wasmtime::Error, store: &Store<State>) -> EvalError {
     if let Some(exit) = err.downcast_ref::<I32Exit>() {
         return EvalError::Crashed(format!("sandbox exited with status {}", exit.0));
     }
-    // trap_on_grow_failure turns a refused memory.grow into this error.
-    let text = format!("{err:?}");
-    if text.contains("forcing trap when growing memory") || text.contains("memory minimum size") {
-        return EvalError::OutOfMemory;
-    }
-    EvalError::Crashed(text)
+    EvalError::Crashed(format!("{err:?}"))
 }
 
 /// Whether a memory fault came from the guest overflowing its shadow stack:
@@ -585,6 +639,31 @@ mod tests {
         let out = ok("$env | to nuon");
         assert!(!out.contains("hunter2"), "{out}");
         assert!(!out.contains("NU_DISCORD_BOT_SECRET_TEST"), "{out}");
+    }
+
+    /// The memory cap is reported as such however the guest then fails,
+    /// including when wasmtime itself can't grow the memory.
+    #[test]
+    fn refused_memory_is_remembered() {
+        let limiter = || Limiter {
+            limits: StoreLimitsBuilder::new()
+                .memory_size(1024)
+                .trap_on_grow_failure(true)
+                .build(),
+            memory_refused: false,
+        };
+        let mut l = limiter();
+        assert!(l.memory_growing(0, 512, None).unwrap());
+        assert!(!l.memory_refused);
+        assert!(l.memory_growing(512, 2048, None).is_err());
+        assert!(l.memory_refused);
+
+        let mut l = limiter();
+        assert!(
+            l.memory_grow_failed(wasmtime::format_err!("too big"))
+                .is_err()
+        );
+        assert!(l.memory_refused);
     }
 
     #[test]
