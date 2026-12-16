@@ -37,6 +37,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NU_SANDBOX_WASM");
 
     if let Ok(prebuilt) = env::var("NU_SANDBOX_WASM") {
+        // Printing rerun-if-changed at all stops cargo watching anything
+        // else, so name the prebuilt file too.
+        println!("cargo:rerun-if-changed={prebuilt}");
         std::fs::copy(&prebuilt, &dest)
             .unwrap_or_else(|e| panic!("could not copy NU_SANDBOX_WASM={prebuilt}: {e}"));
         return;
@@ -45,10 +48,15 @@ fn main() {
     // Build in a separate target directory (sharing the outer build's would
     // deadlock on cargo's lock), but one that is shared between profiles so
     // `cargo build` and `cargo build --release` don't each rebuild it.
-    let target_dir = env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.join("target"))
-        .join("nu-sandbox");
+    let target_dir = match env::var_os("CARGO_TARGET_DIR").map(PathBuf::from) {
+        // Made absolute because the nested cargo below runs in sandbox/ while
+        // the copy at the end runs here: a relative path would point them at
+        // two different places.
+        Some(dir) if dir.is_relative() => manifest_dir.join(dir),
+        Some(dir) => dir,
+        None => manifest_dir.join("target"),
+    }
+    .join("nu-sandbox");
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let rustflags = format!("-C\x1flink-arg=-zstack-size={GUEST_STACK_BYTES}");
 
@@ -59,13 +67,18 @@ fn main() {
             "--release",
             "--target",
             WASM_TARGET,
+            // Use exactly the versions in sandbox/Cargo.lock.
+            "--locked",
             "--target-dir",
         ])
         .arg(&target_dir)
-        // Don't leak the outer build's settings into the guest build.
+        // Don't leak the outer build's settings into the guest build,
+        // including clippy's when this runs under `cargo clippy`.
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET")
         .env_remove("RUSTFLAGS")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CLIPPY_ARGS")
         .env("CARGO_ENCODED_RUSTFLAGS", rustflags)
         .status()
         .expect("failed to run cargo to build the nushell sandbox");
