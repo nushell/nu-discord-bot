@@ -25,6 +25,9 @@ pub fn extract_code(input: &str) -> Option<&str> {
     } else if let Some(inner) = input
         .strip_prefix('`')
         .and_then(|rest| rest.strip_suffix('`'))
+        // Inline code has no backticks inside. If there are some, the outer
+        // ones belong to Nushell backtick strings (`a b` ++ `c`): keep them.
+        .filter(|inner| !inner.contains('`'))
     {
         inner
     } else {
@@ -89,6 +92,8 @@ mod tests {
     #[test]
     fn extracts_inline_code() {
         assert_eq!(extract_code("`3 + 4`"), Some("3 + 4"));
+        // Backticks that belong to the code itself stay.
+        assert_eq!(extract_code("`a b` ++ `c`"), Some("`a b` ++ `c`"));
     }
 
     #[test]
