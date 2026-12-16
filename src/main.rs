@@ -1,314 +1,365 @@
-mod context;
-use context::create_sandboxed_context;
+mod channels;
+mod message;
+mod sandbox;
 
-use dotenv::dotenv;
-use nu_engine::eval_expression_with_input;
-use nu_parser::{parse, ParseError};
-use nu_protocol::ast::{Block, Call};
-use nu_protocol::engine::{EngineState, Stack, StateWorkingSet};
-use nu_protocol::{PipelineData, ShellError, Span, Value};
-use serenity::async_trait;
-use serenity::client::{Client, Context, EventHandler};
-use serenity::framework::standard::{
-    macros::{command, group},
-    CommandResult, StandardFramework,
+use std::env;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serenity::all::{
+    ActionRowComponent, Client, Command, CommandInteraction, CommandOptionType, Context,
+    CreateActionRow, CreateAllowedMentions, CreateCommand, CreateCommandOption, CreateInputText,
+    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage,
+    CreateModal, EditInteractionResponse, EventHandler, GatewayIntents, InputTextStyle,
+    Interaction, ModalInteraction, Ready,
 };
-use serenity::model::channel::Message;
-use serenity::model::prelude::Ready;
-use serenity::prelude::GatewayIntents;
-use std::error::Error;
-use std::path::PathBuf;
-use std::sync::mpsc;
-use std::{env, thread};
+use serenity::async_trait;
+use serenity::builder::Builder;
+use serenity::model::channel::{ChannelType, PartialChannel};
+use serenity::model::id::ChannelId;
+use tokio::sync::Semaphore;
 
-#[command]
-async fn about(ctx: &Context, msg: &Message) -> CommandResult {
-    msg.channel_id.say(&ctx.http, "A simple test bot").await?;
+use channels::Channels;
+use message::{MAX_MESSAGES, extract_code, format_reply};
+use sandbox::{EvalError, Limits, Sandbox};
 
-    Ok(())
+const COMMAND_NAME: &str = "nu";
+const CODE_OPTION: &str = "code";
+const MODAL_ID: &str = "nu-code";
+/// Discord's limit for a text box in a modal.
+const MAX_CODE_CHARS: u16 = 4000;
+
+/// The `/nu` command, as registered with Discord.
+fn nu_command() -> CreateCommand {
+    CreateCommand::new(COMMAND_NAME)
+        .description("Run Nushell code in a sandbox")
+        .add_option(
+            CreateCommandOption::new(
+                CommandOptionType::String,
+                CODE_OPTION,
+                "The code to run. Leave it out to get a box for several lines.",
+            )
+            .required(false)
+            .max_length(MAX_CODE_CHARS),
+        )
 }
 
-#[group]
-#[commands(about)]
-struct General;
-
-struct Handler;
-
-#[derive(Debug)]
-enum HandlerError {
-    FormatError,
-    ParseError(ParseError),
-    ShellError(ShellError),
-    TimeoutError,
+/// Slash command options are a single line, so `/nu` without code opens this
+/// instead.
+fn code_modal() -> CreateModal {
+    CreateModal::new(MODAL_ID, "Run Nushell").components(vec![CreateActionRow::InputText(
+        CreateInputText::new(InputTextStyle::Paragraph, "Nushell code", CODE_OPTION)
+            .placeholder("open data/people.csv\n| where age > 30\n| sort-by age")
+            .required(true)
+            .max_length(MAX_CODE_CHARS),
+    )])
 }
 
-fn parse_single_message<'a>(msg: &'a str) -> Result<&'a str, HandlerError> {
-    let msg = msg.trim();
+struct Handler {
+    sandbox: Sandbox,
+    limits: Limits,
+    /// The most messages one reply may take.
+    max_messages: usize,
+    /// Where `/nu` works.
+    channels: Channels,
+    /// Caps how many evaluations run at once, so a burst of commands can't
+    /// spawn an unbounded number of busy threads.
+    permits: Arc<Semaphore>,
+    /// `ready` fires again after a reconnect; register the command only once.
+    registered: AtomicBool,
+}
 
-    if let Some(msg_content) = msg
-        .strip_prefix("nu! `")
-        .and_then(|msg| msg.strip_suffix("`"))
-    {
-        return Ok(msg_content);
+impl Handler {
+    async fn run(&self, code: &str) -> Result<String, EvalError> {
+        let Ok(_permit) = self.permits.acquire().await else {
+            return Err(EvalError::Crashed("semaphore closed".into()));
+        };
+        let code = code.to_owned();
+        let limits = self.limits.clone();
+        let sandbox = self.sandbox.clone();
+        // `run` blocks until the sandbox finishes, so keep it off the async
+        // runtime's threads.
+        tokio::task::spawn_blocking(move || sandbox.run(&code, &limits))
+            .await
+            .unwrap_or_else(|e| Err(EvalError::Crashed(e.to_string())))
     }
 
-    return Err(HandlerError::FormatError);
-}
-
-fn parse_block_message<'a>(msg: &'a str) -> Result<&'a str, HandlerError> {
-    let msg = msg.trim();
-
-    if let Some(msg) = msg
-        .strip_prefix("nu!\n```")
-        .and_then(|msg| msg.strip_suffix("```"))
-    {
-        return Ok(msg);
+    /// Whether `/nu` works in the channel an interaction came from.
+    fn allowed_in(&self, id: ChannelId, channel: Option<&PartialChannel>) -> bool {
+        let thread_parent = channel
+            .filter(|channel| {
+                matches!(
+                    channel.kind,
+                    ChannelType::PublicThread
+                        | ChannelType::PrivateThread
+                        | ChannelType::NewsThread
+                )
+            })
+            .map(|thread| thread.parent_id.map_or(0, |parent| parent.get()));
+        let name = channel.and_then(|channel| channel.name.as_deref());
+        self.channels.allow(id.get(), name, thread_parent)
     }
 
-    return Err(HandlerError::FormatError);
-}
-
-fn parse_message<'a>(msg: &'a str) -> Result<&'a str, HandlerError> {
-    parse_single_message(msg).or(parse_block_message(msg))
-}
-
-fn parse_command<'a>(
-    engine_state: &mut EngineState,
-    source: &'a [u8],
-) -> Result<Block, HandlerError> {
-    let mut working_set = StateWorkingSet::new(engine_state);
-
-    let (output, err) = parse(
-        &mut working_set,
-        Some("entry #0"), // format!("entry #{}", entry_num)
-        source,
-        false,
-        &[],
-    );
-
-    let delta = working_set.render();
-
-    engine_state
-        .merge_delta(delta)
-        .map_err(HandlerError::ShellError)?;
-
-    if let Some(err) = err {
-        return Err(HandlerError::ParseError(err));
+    /// The reply to `/nu` anywhere else. Only the person who used it sees it.
+    fn wrong_channel(&self) -> CreateInteractionResponse {
+        CreateInteractionResponse::Message(
+            CreateInteractionResponseMessage::new()
+                .content(format!(
+                    "`/{COMMAND_NAME}` only works in {}.",
+                    self.channels.describe()
+                ))
+                .ephemeral(true),
+        )
     }
 
-    Ok(output)
-}
+    async fn reply_for(&self, user: &str, input: &str) -> Vec<String> {
+        let Some(code) = extract_code(input) else {
+            return vec!["There was no code to run.".into()];
+        };
+        let result = self.run(code).await;
+        if let Err(EvalError::Crashed(why)) = &result {
+            eprintln!("sandbox crashed on code from {user}: {why}");
+        }
+        format_reply(code, &result, self.max_messages)
+    }
 
-fn eval_block(
-    engine_state: &EngineState,
-    stack: &mut Stack,
-    block: &Block,
-) -> Result<String, ShellError> {
-    let mut input = PipelineData::new(Span { start: 0, end: 0 });
-    let mut result = "".to_string();
-
-    for pipeline in block.pipelines.iter() {
-        for elem in pipeline.expressions.iter() {
-            input = eval_expression_with_input(engine_state, stack, elem, input, false, false)?.0;
+    async fn on_command(&self, ctx: &Context, command: &CommandInteraction) {
+        if !self.allowed_in(command.channel_id, command.channel.as_ref()) {
+            if let Err(err) = command.create_response(ctx, self.wrong_channel()).await {
+                eprintln!("error answering /{COMMAND_NAME} in another channel: {err}");
+            }
+            return;
         }
 
-        match input {
-            PipelineData::Value(Value::Nothing { .. }, ..) => {}
-            PipelineData::ExternalStream {
-                ref mut exit_code, ..
-            } => {
-                let exit_code = exit_code.take();
+        let code = command
+            .data
+            .options
+            .iter()
+            .find(|option| option.name == CODE_OPTION)
+            .and_then(|option| option.value.as_str());
 
-                // Drain the input to the screen via tabular output
-                let config = engine_state.get_config();
+        let Some(code) = code else {
+            let modal = CreateInteractionResponse::Modal(code_modal());
+            if let Err(err) = command.create_response(ctx, modal).await {
+                eprintln!("error opening the code box: {err}");
+            }
+            return;
+        };
 
-                match engine_state.find_decl("table".as_bytes(), &[]) {
-                    Some(decl_id) => {
-                        let table = engine_state.get_decl(decl_id).run(
-                            engine_state,
-                            stack,
-                            &Call::new(Span::new(0, 0)),
-                            input,
-                        )?;
+        if let Err(err) = command.create_response(ctx, thinking()).await {
+            eprintln!("error acknowledging /{COMMAND_NAME}: {err}");
+            return;
+        }
+        let reply = self.reply_for(&command.user.name, code).await;
+        send_reply(ctx, &command.token, reply).await;
+    }
 
-                        for item in table {
-                            if let Value::Error { error } = item {
-                                return Err(error);
-                            }
+    async fn on_modal(&self, ctx: &Context, modal: &ModalInteraction) {
+        if !self.allowed_in(modal.channel_id, modal.channel.as_ref()) {
+            if let Err(err) = modal.create_response(ctx, self.wrong_channel()).await {
+                eprintln!("error answering the code box in another channel: {err}");
+            }
+            return;
+        }
 
-                            result.push_str(&item.into_string("\n", config));
-                            result.push_str("\n");
-                        }
-                    }
-                    None => {
-                        for item in input {
-                            if let Value::Error { error } = item {
-                                return Err(error);
-                            }
-
-                            result.push_str(&item.into_string("\n", config));
-                            result.push_str("\n");
-                        }
-                    }
-                };
-
-                if let Some(exit_code) = exit_code {
-                    let mut v: Vec<_> = exit_code.collect();
-
-                    if let Some(v) = v.pop() {
-                        stack.add_env_var("LAST_EXIT_CODE".into(), v);
-                    }
+        let code = modal
+            .data
+            .components
+            .iter()
+            .flat_map(|row| &row.components)
+            .find_map(|component| match component {
+                ActionRowComponent::InputText(input) if input.custom_id == CODE_OPTION => {
+                    input.value.as_deref()
                 }
-            }
-            _ => {
-                // Drain the input to the screen via tabular output
-                let config = engine_state.get_config();
+                _ => None,
+            })
+            .unwrap_or_default();
 
-                match engine_state.find_decl("table".as_bytes(), &[]) {
-                    Some(decl_id) => {
-                        let table = engine_state.get_decl(decl_id).run(
-                            engine_state,
-                            stack,
-                            &Call::new(Span::new(0, 0)),
-                            input,
-                        )?;
-
-                        for item in table {
-                            if let Value::Error { error } = item {
-                                return Err(error);
-                            }
-
-                            result.push_str(&item.into_string("\n", config));
-                            result.push_str("\n");
-                        }
-                    }
-                    None => {
-                        for item in input {
-                            if let Value::Error { error } = item {
-                                return Err(error);
-                            }
-
-                            result.push_str(&item.into_string("\n", config));
-                            result.push_str("\n");
-                        }
-                    }
-                };
-            }
+        if let Err(err) = modal.create_response(ctx, thinking()).await {
+            eprintln!("error acknowledging the code box: {err}");
+            return;
         }
-
-        input = PipelineData::new(Span { start: 0, end: 0 })
-    }
-
-    Ok(result)
-}
-
-fn handle_message(content: String) -> Result<String, HandlerError> {
-    let source = parse_message(&content)?.as_bytes();
-
-    let mut sandbox = create_sandboxed_context();
-    let mut stack = Stack::new();
-
-    let block = parse_command(&mut sandbox, source)?;
-    let out = eval_block(&mut sandbox, &mut stack, &block).map_err(HandlerError::ShellError);
-
-    out
-}
-
-fn try_handle_message(content: &str) -> Result<String, HandlerError> {
-    let (sender, receiver) = mpsc::channel();
-
-    let cloned_content = content.to_string();
-
-    let message_handling_thread =
-        thread::spawn(move || sender.send(handle_message(cloned_content)));
-
-    match receiver.recv_timeout(std::time::Duration::new(1000, 0)) {
-        Ok(result) => result,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            drop(receiver);
-            drop(message_handling_thread);
-            // took more than 5 seconds
-            Err(HandlerError::TimeoutError)
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!(),
+        let reply = self.reply_for(&modal.user.name, code).await;
+        send_reply(ctx, &modal.token, reply).await;
     }
 }
 
-#[cfg(test)]
-mod tests {
-    // Note this useful idiom: importing names from outer (for mod tests) scope.
-    use super::*;
+/// The first response to a command or code box: Discord wants one within 3
+/// seconds and the code may take longer, so show "thinking..." and replace it
+/// with the reply later.
+///
+/// (Not serenity's `defer` helpers: for a modal submission that sends a
+/// deferred *update*, which only works when there's already a message to
+/// update, and a code box opened from `/nu` has none.)
+fn thinking() -> CreateInteractionResponse {
+    CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new())
+}
 
-    #[test]
-    fn test_add() {
-        let result = try_handle_message(&"nu! `3 + 4`");
+/// Shown instead of the reply if Discord won't take it.
+const REPLY_FAILED: &str = "Sorry, the reply couldn't be sent.";
 
-        match result {
-            Ok(result) => assert_eq!(result, "7\n".to_owned()),
-            Err(error) => panic!("{:?}", error),
+/// Replace "thinking..." with the first message of the reply, then send the
+/// rest as follow-ups, in order. `token` is the interaction's.
+///
+/// If Discord rejects the first message, try once more with a short one, so
+/// the user isn't left looking at "thinking...". If it rejects a follow-up,
+/// the rest aren't sent.
+async fn send_reply(ctx: &Context, token: &str, reply: Vec<String>) {
+    // Never ping anyone, whatever the output contains (@everyone, roles,
+    // users): every message gets this.
+    let no_pings = CreateAllowedMentions::new;
+    let edit = |content: String| {
+        EditInteractionResponse::new()
+            .content(content)
+            .allowed_mentions(no_pings())
+            .execute(ctx, token)
+    };
+
+    let mut messages = reply.into_iter();
+    let first = messages.next().unwrap_or_else(|| REPLY_FAILED.into());
+    if let Err(err) = edit(first).await {
+        eprintln!("error sending reply: {err}");
+        if let Err(err) = edit(REPLY_FAILED.into()).await {
+            eprintln!("error sending the short reply instead: {err}");
         }
+        return;
     }
-
-    #[test]
-    fn parse_add() {
-        let result = parse_message("nu! `3 + 4`");
-        assert!(result.is_ok(), "{:?}", result);
-        assert_eq!(result.unwrap(), "3 + 4");
+    for message in messages {
+        let followup = CreateInteractionResponseFollowup::new()
+            .content(message)
+            .allowed_mentions(no_pings());
+        if let Err(err) = followup.execute(ctx, (None, token)).await {
+            eprintln!("error sending the rest of a reply: {err}");
+            return;
+        }
     }
 }
 
 #[async_trait]
 impl EventHandler for Handler {
-    async fn message(&self, ctx: Context, msg: Message) {
-        if msg.content.starts_with("nu!") {
-            let reply = match try_handle_message(&msg.content) {
-                Ok(res) => match res.is_empty() {
-                  true => format!("```\n*Empty*\n```"),
-                  false => format!("```\n{}\n```", res)
-                }
-
-                Err(HandlerError::FormatError) => "Improper formatting. Format as either \"nu! `[command]`\" or \"nu!\" followed by a code block.".to_string(),
-                Err(HandlerError::ParseError(parse_error)) => format!("ParseError: {}", parse_error.to_string()),
-                Err(HandlerError::ShellError(shell_error)) => format!("ShellError: {}", shell_error.to_string()),
-                Err(HandlerError::TimeoutError) => "Timeout on command (5s).".to_string()
-            };
-
-            if let Err(e) = msg.reply(&ctx, reply).await {
-                let message = format!("Error when replying to message: {}", e);
-                // Try to reply with the error message.
-                if let Err(e) = msg.reply(ctx, message).await {
-                    println!("Error when replying to message: {}", e);
-                }
+    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        match &interaction {
+            Interaction::Command(command) if command.data.name == COMMAND_NAME => {
+                self.on_command(&ctx, command).await
             }
+            Interaction::Modal(modal) if modal.data.custom_id == MODAL_ID => {
+                self.on_modal(&ctx, modal).await
+            }
+            _ => {}
         }
     }
 
-    async fn ready(&self, _: Context, ready: Ready) {
+    async fn ready(&self, ctx: Context, ready: Ready) {
         println!("{} is connected!", ready.user.name);
+        if self.registered.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        match Command::set_global_commands(&ctx.http, vec![nu_command()]).await {
+            Ok(_) => println!("Registered the /{COMMAND_NAME} command."),
+            Err(err) => {
+                eprintln!("error registering the /{COMMAND_NAME} command: {err}");
+                self.registered.store(false, Ordering::SeqCst);
+            }
+        }
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    dotenv().ok();
-
-    let framework = StandardFramework::default()
-        .configure(|c| c.prefix("nu!").ignore_bots(true))
-        .group(&GENERAL_GROUP);
-
-    let gateway_intents = GatewayIntents::GUILD_MESSAGES.union(GatewayIntents::MESSAGE_CONTENT);
-
-    // Login with a bot token from the environment
-    let token = env::var("DISCORD_TOKEN").expect("DISCORD_TOKEN environment variable expected.");
-    let mut client = Client::builder(token, gateway_intents)
-        .event_handler(Handler)
-        .framework(framework)
-        .await
-        .expect("Error creating client");
-
-    // start listening for events by starting a single shard
-    if let Err(why) = client.start().await {
-        println!("An error occurred while running the client: {:?}", why);
+/// Read a whole number from the environment, or use the default if it isn't
+/// set. A value that doesn't parse stops the bot rather than being ignored.
+fn env_parse<T: std::str::FromStr>(name: &str, default: T) -> T {
+    match env::var(name) {
+        Ok(val) => val
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| fail(&format!("{name}={val:?} is not a valid whole number."))),
+        Err(_) => default,
     }
-    Ok(())
+}
+
+/// Stop the bot with an error message, before it connects to Discord.
+fn fail(message: &str) -> ! {
+    eprintln!("error: {message}");
+    std::process::exit(1);
+}
+
+fn main() {
+    // Load settings from a .env file next to where the bot is started, if any.
+    dotenvy::dotenv().ok();
+
+    let token = env::var("DISCORD_TOKEN").expect(
+        "DISCORD_TOKEN is not set. Put it in a .env file or the environment (see README.md).",
+    );
+    // The sandbox can't see the process environment, but remove the token
+    // anyway as defence in depth.
+    // SAFETY: no other threads exist yet; the async runtime is started below.
+    unsafe { env::remove_var("DISCORD_TOKEN") };
+
+    const MIB: usize = 1024 * 1024;
+    let defaults = Limits::default();
+    let memory_mb: usize = env_parse("NU_BOT_MEMORY_MB", defaults.memory_bytes / MIB);
+    let limits = Limits {
+        timeout: Duration::from_millis(env_parse(
+            "NU_BOT_TIMEOUT_MS",
+            defaults.timeout.as_millis() as u64,
+        )),
+        memory_bytes: memory_mb
+            .checked_mul(MIB)
+            .unwrap_or_else(|| fail(&format!("NU_BOT_MEMORY_MB={memory_mb} is too large."))),
+        table_width: env_parse("NU_BOT_TABLE_WIDTH", defaults.table_width),
+    };
+
+    println!("Compiling the nushell sandbox...");
+    let started = std::time::Instant::now();
+    let sandbox = Sandbox::new().expect("failed to compile the nushell sandbox");
+    println!("Sandbox ready in {:.1?}.", started.elapsed());
+    // Limits too tight for anything to run (a tiny memory cap or timeout)
+    // would make every command fail. Find out now instead.
+    match sandbox.run("[[ok]; [yes]]", &limits) {
+        Ok(out) if out.contains("yes") => {}
+        result => fail(&format!(
+            "a test run failed with these settings ({result:?}). \
+             Check NU_BOT_TIMEOUT_MS, NU_BOT_MEMORY_MB and NU_BOT_TABLE_WIDTH."
+        )),
+    }
+    let max_concurrent = env_parse("NU_BOT_MAX_CONCURRENT", 4usize).max(1);
+    let max_messages = env_parse("NU_BOT_MAX_MESSAGES", 5usize);
+    if !(1..=MAX_MESSAGES).contains(&max_messages) {
+        fail(&format!(
+            "NU_BOT_MAX_MESSAGES={max_messages} must be from 1 to {MAX_MESSAGES}."
+        ));
+    }
+    let channels = env::var("NU_BOT_CHANNELS").unwrap_or_else(|_| channels::DEFAULT.into());
+    let channels = Channels::parse(&channels).unwrap_or_else(|| {
+        fail("NU_BOT_CHANNELS is empty. List channel names or IDs, or use * for any channel.")
+    });
+    println!("/{COMMAND_NAME} works in {}.", channels.describe());
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to start the async runtime");
+
+    runtime.block_on(async move {
+        let handler = Handler {
+            sandbox,
+            limits,
+            max_messages,
+            channels,
+            permits: Arc::new(Semaphore::new(max_concurrent)),
+            registered: AtomicBool::new(false),
+        };
+
+        // Slash commands arrive without any gateway intents, so the bot asks
+        // for none (in particular not the privileged Message Content intent).
+        let mut client = Client::builder(token, GatewayIntents::empty())
+            .event_handler(handler)
+            .await
+            .expect("error creating the Discord client");
+
+        if let Err(err) = client.start().await {
+            eprintln!("the Discord client stopped with an error: {err:?}");
+            std::process::exit(1);
+        }
+    });
 }

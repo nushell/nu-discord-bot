@@ -1,0 +1,4 @@
+# sandbox/files is embedded byte for byte into the sandbox, so keep its text
+# files LF on every platform (core.autocrlf would otherwise turn them CRLF).
+# text=auto leaves binary files (images, say) alone.
+sandbox/files/** text=auto eol=lf

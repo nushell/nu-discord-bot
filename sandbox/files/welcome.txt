@@ -1,0 +1,19 @@
+Welcome to the Nushell sandbox!
+
+These files live in memory inside the sandbox. They are not on a real
+disk, and anything you save is gone once the bot has replied.
+
+Things to try:
+  ls
+  ls data
+  open data/people.csv
+  open data/people.csv | where age > 30 | sort-by age
+  open data/planets.json | where type == rocky | select name diameter_km
+  open data/config.toml | get users
+  open data/services.yaml | get services | select name replicas
+  open data/inventory.nuon | update price { $in * 2 }
+  open logs/app.log | lines | parse "{date} {time} {level} {message}"
+  [[name score]; [ana 3] [bo 5]] | save scores.json; open scores.json
+
+The file commands here are ls, open, save, cd and pwd.
+Everything else is plain Nushell: try "help commands".

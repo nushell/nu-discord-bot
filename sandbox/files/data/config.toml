@@ -1,0 +1,22 @@
+title = "Sandbox demo app"
+
+[server]
+host = "127.0.0.1"
+port = 8080
+timeout_secs = 30
+
+[database]
+enabled = true
+ports = [5432, 5433]
+
+[[users]]
+name = "ana"
+roles = ["admin", "dev"]
+
+[[users]]
+name = "bo"
+roles = ["dev"]
+
+[[users]]
+name = "chidi"
+roles = ["ops"]
