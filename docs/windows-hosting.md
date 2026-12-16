@@ -84,11 +84,14 @@ Then register a scheduled task that starts it at boot as LOCAL SERVICE. Run
 this in an **elevated** PowerShell:
 
 ```powershell
+# LOCAL SERVICE's name depends on the Windows display language, so look it
+# up from its SID.
+$localService = ([System.Security.Principal.SecurityIdentifier]'S-1-5-19').Translate([System.Security.Principal.NTAccount]).Value
 $task = @{
     TaskName  = 'nu-discord-bot'
     Action    = New-ScheduledTaskAction -Execute 'C:\nu-discord-bot\run-bot.cmd' -WorkingDirectory 'C:\nu-discord-bot'
     Trigger   = New-ScheduledTaskTrigger -AtStartup
-    Principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\LOCAL SERVICE' -LogonType ServiceAccount
+    Principal = New-ScheduledTaskPrincipal -UserId $localService -LogonType ServiceAccount
     # ExecutionTimeLimit 0 = never stop it (the default kills tasks after 3 days)
     Settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 }
