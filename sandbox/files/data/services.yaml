@@ -1,0 +1,13 @@
+services:
+  - name: web
+    image: nginx:1.27
+    replicas: 3
+    ports: [80, 443]
+  - name: api
+    image: example/api:2.1
+    replicas: 2
+    ports: [8080]
+  - name: worker
+    image: example/worker:2.1
+    replicas: 5
+    ports: []

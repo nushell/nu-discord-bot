@@ -1,0 +1,39 @@
+# The Nushell engine that runs untrusted code. This crate is compiled to
+# WebAssembly (wasm32-wasip1) by the bot's build.rs and embedded in the bot
+# binary; the bot runs it inside wasmtime with no filesystem, network or
+# environment access. The files under files/ are compiled in as the starting
+# contents of its in-memory filesystem (see build.rs and src/vfs.rs). It is a separate workspace so that it can be built for a
+# different target with its own feature set.
+[package]
+name = "nu-sandbox"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[[bin]]
+name = "nu-sandbox"
+path = "src/main.rs"
+
+[dependencies]
+# All nushell crates are built WITHOUT their default features. The "os" feature
+# is what compiles in filesystem, process, external-command and terminal access,
+# and "network" compiles in `http`. This is the same configuration nushell's
+# own CI builds for WebAssembly. "js" is the feature that pulls in "rand" plus
+# the uuid/password crates the `random` commands need (enabling "rand" alone
+# does not compile in 0.117); despite the name it adds no host access.
+nu-cmd-extra = { version = "0.117.0", default-features = false }
+nu-cmd-lang = { version = "0.117.0", default-features = false }
+nu-command = { version = "0.117.0", default-features = false, features = ["js"] }
+nu-engine = { version = "0.117.0", default-features = false }
+nu-parser = { version = "0.117.0", default-features = false }
+nu-protocol = { version = "0.117.0", default-features = false }
+# Used by the sandbox's own in-memory filesystem commands (src/fs_commands.rs).
+# Both are already part of nushell's dependency tree.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+nu-glob = { version = "0.117.0", default-features = false }
+
+[profile.release]
+strip = "debuginfo"
+
+[workspace]

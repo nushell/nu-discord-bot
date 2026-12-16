@@ -1,17 +1,34 @@
 [package]
 authors = ["Tanishq Kancharla <tklightningfast@gmail.com>"]
-edition = "2018"
+edition = "2024"
 name = "nu-discord-bot"
-version = "0.2.0"
+version = "0.3.0"
+rust-version = "1.97.1"
+build = "build.rs"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+# The bot itself has no nushell dependency. Nushell lives in ./sandbox, which
+# build.rs compiles to WebAssembly and embeds in this binary; it is run with
+# wasmtime, isolated from the host (see src/sandbox.rs).
 
 [dependencies]
-dotenv = "0.15.0"
-nu-cli = "0.71.0"
-nu-command = "0.71.0"
-nu-engine = "0.71.0"
-nu-parser = "0.71.0"
-nu-protocol = "0.71.0"
-serenity = "0.11.5"
-tokio = "1.19.2"
+dotenvy = "0.15"
+serenity = { version = "0.12.5", default-features = false, features = [
+    "builder",
+    "client",
+    "gateway",
+    "model",
+    "http",
+    "rustls_backend",
+] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+wasmtime = "51.0.1"
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1"] }
+
+[workspace]
+exclude = ["sandbox"]
+
+# wasmtime compiles the ~20 MB nushell sandbox when the bot starts. With
+# unoptimized dependencies that takes over a minute, so optimize dependencies
+# even in debug builds (this also keeps `cargo test` fast).
+[profile.dev.package."*"]
+opt-level = 2

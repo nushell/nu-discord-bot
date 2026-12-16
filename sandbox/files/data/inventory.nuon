@@ -1,0 +1,6 @@
+[
+  {item: "keyboard", qty: 12, price: 49.99, tags: [input, usb]},
+  {item: "mouse", qty: 30, price: 19.5, tags: [input, wireless]},
+  {item: "monitor", qty: 4, price: 229.0, tags: [display]},
+  {item: "cable", qty: 120, price: 4.25, tags: [usb]}
+]

@@ -1,0 +1,9 @@
+2026-12-01 08:00:01 INFO server started on port 8080
+2026-12-01 08:00:05 INFO connected to database
+2026-12-01 08:15:42 WARN slow query took 1.8s
+2026-12-01 09:02:13 ERROR failed to send email to user 42
+2026-12-01 09:02:14 INFO retrying email to user 42
+2026-12-01 09:02:15 INFO email sent to user 42
+2026-12-01 10:30:00 WARN cache miss rate above 20%
+2026-12-01 11:45:09 ERROR payment service timed out
+2026-12-01 12:00:00 INFO daily report generated

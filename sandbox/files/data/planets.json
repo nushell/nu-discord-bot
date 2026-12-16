@@ -1,0 +1,10 @@
+[
+  {"name": "Mercury", "type": "rocky", "diameter_km": 4879, "rings": false, "orbit": {"distance_au": 0.39, "period_days": 88}},
+  {"name": "Venus", "type": "rocky", "diameter_km": 12104, "rings": false, "orbit": {"distance_au": 0.72, "period_days": 225}},
+  {"name": "Earth", "type": "rocky", "diameter_km": 12742, "rings": false, "orbit": {"distance_au": 1.0, "period_days": 365.25}},
+  {"name": "Mars", "type": "rocky", "diameter_km": 6779, "rings": false, "orbit": {"distance_au": 1.52, "period_days": 687}},
+  {"name": "Jupiter", "type": "gas giant", "diameter_km": 139820, "rings": true, "orbit": {"distance_au": 5.2, "period_days": 4333}},
+  {"name": "Saturn", "type": "gas giant", "diameter_km": 116460, "rings": true, "orbit": {"distance_au": 9.54, "period_days": 10759}},
+  {"name": "Uranus", "type": "ice giant", "diameter_km": 50724, "rings": true, "orbit": {"distance_au": 19.2, "period_days": 30687}},
+  {"name": "Neptune", "type": "ice giant", "diameter_km": 49244, "rings": true, "orbit": {"distance_au": 30.06, "period_days": 60190}}
+]
