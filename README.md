@@ -33,7 +33,8 @@ to play with. The sandbox has no access to the machine hosting the bot.
 Pasting a code block (with or without a `nu` tag) works too; the fences are
 removed. The reply shows the code that ran, then its output, so everyone in
 the channel can follow along. `/nu code: help commands` lists everything
-available.
+available, and [docs/examples.md](docs/examples.md) has plenty of things to
+show off.
 
 Every command runs in a brand-new engine. Variables, custom commands and saved
 files from one command don't exist in the next.
@@ -172,7 +173,8 @@ The bot's tests run code through the actual WebAssembly sandbox. They check
 output, errors and timeouts (including `loop {}`), the memory cap, deep recursion
 and nesting, output size, that network and external commands don't exist, that
 `open` can't read the host's files and `save` never writes to the host, and that
-the host's environment is invisible. To see some sample replies:
+the host's environment is invisible. They also run every example in
+[docs/examples.md](docs/examples.md). To see some sample replies:
 
 ```sh
 cargo test samples -- --ignored --nocapture
@@ -224,6 +226,7 @@ Discord ◀──edit the "thinking..." reply (mentions disabled)
 | `sandbox/src/context.rs` | Exactly which Nushell commands exist, and why some don't. |
 | `sandbox/src/fs_commands.rs`, `sandbox/src/vfs.rs` | The in-memory filesystem and the commands that use it. |
 | `sandbox/files/` | The sample files. `sandbox/build.rs` compiles them into the guest. |
+| `docs/examples.md` | Things to try, all run by the tests. |
 
 ### Updating to a newer Nushell
 

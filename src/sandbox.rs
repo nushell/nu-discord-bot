@@ -497,6 +497,37 @@ mod tests {
         }
     }
 
+    /// Every example in docs/examples.md has to work. The ones marked
+    /// `<!-- error -->` have to fail with a nushell error instead.
+    #[test]
+    fn documented_examples_work() {
+        let doc = include_str!("../docs/examples.md");
+        let mut lines = doc.lines();
+        let mut expect_error = false;
+        let mut count = 0;
+        while let Some(line) = lines.next() {
+            match line.trim_end() {
+                "<!-- error -->" => expect_error = true,
+                "```nu" => {
+                    let code = lines
+                        .by_ref()
+                        .take_while(|line| line.trim_end() != "```")
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    match (run(&code), expect_error) {
+                        (Ok(out), false) if !out.trim().is_empty() => {}
+                        (Err(EvalError::Nushell(_)), true) => {}
+                        (other, _) => panic!("{code:?}: {other:?}"),
+                    }
+                    expect_error = false;
+                    count += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(count >= 20, "only found {count} examples");
+    }
+
     /// `version`, `$env` and `$nu` work, and describe the sandbox rather
     /// than the host.
     #[test]
