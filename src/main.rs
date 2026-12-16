@@ -1,3 +1,4 @@
+mod channels;
 mod message;
 mod sandbox;
 
@@ -15,8 +16,11 @@ use serenity::all::{
 };
 use serenity::async_trait;
 use serenity::builder::Builder;
+use serenity::model::channel::{ChannelType, PartialChannel};
+use serenity::model::id::ChannelId;
 use tokio::sync::Semaphore;
 
+use channels::Channels;
 use message::{MAX_MESSAGES, extract_code, format_reply};
 use sandbox::{EvalError, Limits, Sandbox};
 
@@ -57,6 +61,8 @@ struct Handler {
     limits: Limits,
     /// The most messages one reply may take.
     max_messages: usize,
+    /// Where `/nu` works.
+    channels: Channels,
     /// Caps how many evaluations run at once, so a burst of commands can't
     /// spawn an unbounded number of busy threads.
     permits: Arc<Semaphore>,
@@ -79,6 +85,34 @@ impl Handler {
             .unwrap_or_else(|e| Err(EvalError::Crashed(e.to_string())))
     }
 
+    /// Whether `/nu` works in the channel an interaction came from.
+    fn allowed_in(&self, id: ChannelId, channel: Option<&PartialChannel>) -> bool {
+        let thread_parent = channel
+            .filter(|channel| {
+                matches!(
+                    channel.kind,
+                    ChannelType::PublicThread
+                        | ChannelType::PrivateThread
+                        | ChannelType::NewsThread
+                )
+            })
+            .map(|thread| thread.parent_id.map_or(0, |parent| parent.get()));
+        let name = channel.and_then(|channel| channel.name.as_deref());
+        self.channels.allow(id.get(), name, thread_parent)
+    }
+
+    /// The reply to `/nu` anywhere else. Only the person who used it sees it.
+    fn wrong_channel(&self) -> CreateInteractionResponse {
+        CreateInteractionResponse::Message(
+            CreateInteractionResponseMessage::new()
+                .content(format!(
+                    "`/{COMMAND_NAME}` only works in {}.",
+                    self.channels.describe()
+                ))
+                .ephemeral(true),
+        )
+    }
+
     async fn reply_for(&self, user: &str, input: &str) -> Vec<String> {
         let Some(code) = extract_code(input) else {
             return vec!["There was no code to run.".into()];
@@ -91,6 +125,13 @@ impl Handler {
     }
 
     async fn on_command(&self, ctx: &Context, command: &CommandInteraction) {
+        if !self.allowed_in(command.channel_id, command.channel.as_ref()) {
+            if let Err(err) = command.create_response(ctx, self.wrong_channel()).await {
+                eprintln!("error answering /{COMMAND_NAME} in another channel: {err}");
+            }
+            return;
+        }
+
         let code = command
             .data
             .options
@@ -115,6 +156,13 @@ impl Handler {
     }
 
     async fn on_modal(&self, ctx: &Context, modal: &ModalInteraction) {
+        if !self.allowed_in(modal.channel_id, modal.channel.as_ref()) {
+            if let Err(err) = modal.create_response(ctx, self.wrong_channel()).await {
+                eprintln!("error answering the code box in another channel: {err}");
+            }
+            return;
+        }
+
         let code = modal
             .data
             .components
@@ -281,6 +329,11 @@ fn main() {
             "NU_BOT_MAX_MESSAGES={max_messages} must be from 1 to {MAX_MESSAGES}."
         ));
     }
+    let channels = env::var("NU_BOT_CHANNELS").unwrap_or_else(|_| channels::DEFAULT.into());
+    let channels = Channels::parse(&channels).unwrap_or_else(|| {
+        fail("NU_BOT_CHANNELS is empty. List channel names or IDs, or use * for any channel.")
+    });
+    println!("/{COMMAND_NAME} works in {}.", channels.describe());
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -292,6 +345,7 @@ fn main() {
             sandbox,
             limits,
             max_messages,
+            channels,
             permits: Arc::new(Semaphore::new(max_concurrent)),
             registered: AtomicBool::new(false),
         };

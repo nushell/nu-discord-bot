@@ -36,8 +36,10 @@ cd C:\nu-discord-bot
 .\nu-discord-bot.exe
 ```
 
-Wait for `Registered the /nu command.`, try `/nu code: version` in Discord (it
-shows which Nushell the bot runs), then press Ctrl+C.
+Wait for `Registered the /nu command.`, try `/nu code: version` in `#nu-bot`
+(it shows which Nushell the bot runs), then press Ctrl+C. The log's
+`/nu works in ...` line says which channels `/nu` answers in
+(`NU_BOT_CHANNELS`).
 
 ## 3. Run it under a low-privilege account
 
@@ -130,6 +132,8 @@ service as `NT AUTHORITY\LocalService`.
 | `DISCORD_TOKEN is not set` | `.env` isn't in the working directory, or LOCAL SERVICE can't read it. |
 | `/nu` doesn't show up in Discord | Check the log for `Registered the /nu command.` If it's there, reload Discord (Ctrl+R). If the bot was invited without the `applications.commands` scope, invite it again with the URL in the README. |
 | `/nu` says "The application did not respond" | The bot isn't running or isn't connected. Check `logs\bot.log`. |
+| `/nu` says it only works in `#nu-bot` | It's being used in another channel. Use it in `#nu-bot`, or change `NU_BOT_CHANNELS` in `.env`. |
+| `error: NU_BOT_CHANNELS is empty` | Set it to channel names or IDs, or `*` for every channel. |
 | Build fails mentioning `wasm32-wasip1` or a missing `std` | Run `rustup target add wasm32-wasip1`. |
 | `error: NU_BOT_... is not a valid whole number` (or `is too large`, or `must be from 1 to 10`) | A setting in `.env` has a typo. The bot doesn't fall back to the default; fix the value. |
 | `error: a test run failed with these settings` | The limits in `.env` are too tight for anything to run: a memory cap too small, a timeout too short or a table width too narrow. |

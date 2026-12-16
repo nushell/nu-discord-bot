@@ -30,6 +30,10 @@ to play with. The sandbox has no access to the machine hosting the bot.
   greet world
   ```
 
+`/nu` only works in `#nu-bot` (`NU_BOT_CHANNELS` changes that). Anywhere
+else, it answers with a note saying where it works, which only the person who
+used it sees.
+
 Pasting a code block (with or without a `nu` tag) works too; the fences are
 removed. The reply shows the code that ran, then its output, so everyone in
 the channel can follow along. Output too long for one Discord message carries
@@ -143,7 +147,12 @@ variables work too.
 | `NU_BOT_MEMORY_MB` | `256` | Memory cap per evaluation. |
 | `NU_BOT_MAX_CONCURRENT` | `4` | How many evaluations run at once; extra commands wait. Worst-case sandbox memory is `NU_BOT_MEMORY_MB × NU_BOT_MAX_CONCURRENT`. |
 | `NU_BOT_TABLE_WIDTH` | `80` | Width tables are rendered at. Wider tables wrap badly in Discord, especially on mobile. |
+| `NU_BOT_CHANNELS` | `nu-bot` | The channels `/nu` works in, by name or ID, separated by commas (`nu-bot, 123456789012345678`), or `*` for every channel and direct messages. Threads count when their channel is listed by ID. |
 | `NU_BOT_MAX_MESSAGES` | `5` | The most Discord messages one reply may take, from 1 to 10. Long output is split between lines; what doesn't fit is cut off. |
+
+`NU_BOT_CHANNELS` is checked by the bot, so `/nu` still shows up in other
+channels' command lists. To hide it there too, open **Server Settings →
+Integrations →** the bot, and limit the `/nu` command to `#nu-bot`.
 
 The numbers must be whole numbers. The bot refuses to start if one isn't, or if
 a quick test run fails with these limits (a memory cap too small for Nushell to
@@ -198,6 +207,7 @@ automated tests; try it on a test server after changing `src/main.rs`.
 
 ```
 Discord ──/nu──▶ src/main.rs (serenity EventHandler::interaction_create)
+                   │  not in NU_BOT_CHANNELS? say where /nu works (only to that user)
                    │  no code given? open a multi-line code box (modal) instead
                    │  defer: Discord shows "thinking..." (it wants an answer in 3 s)
                    ▼
@@ -232,6 +242,7 @@ Discord ◀──edit the "thinking..." reply, then send the rest as follow-ups
 | Path | What it is |
 | --- | --- |
 | `src/main.rs` | Discord connection, the `/nu` command and code box, configuration, concurrency limit. |
+| `src/channels.rs` | Which channels `/nu` works in (`NU_BOT_CHANNELS`). |
 | `src/message.rs` | Extracting the code and formatting replies. |
 | `src/sandbox.rs` | The wasmtime host: runs the guest with no host access and hard limits. |
 | `build.rs` | Builds `sandbox/` for `wasm32-wasip1` and embeds the `.wasm` in the bot. |
