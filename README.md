@@ -32,7 +32,10 @@ to play with. The sandbox has no access to the machine hosting the bot.
 
 Pasting a code block (with or without a `nu` tag) works too; the fences are
 removed. The reply shows the code that ran, then its output, so everyone in
-the channel can follow along. `/nu code: help commands` lists everything
+the channel can follow along. Output too long for one Discord message carries
+on in more messages, split between lines so table rows stay whole, up to 5
+messages (`NU_BOT_MAX_MESSAGES`); anything past that is cut off.
+`/nu code: help commands` lists everything
 available, and [docs/examples.md](docs/examples.md) has plenty of things to
 show off.
 
@@ -140,6 +143,7 @@ variables work too.
 | `NU_BOT_MEMORY_MB` | `256` | Memory cap per evaluation. |
 | `NU_BOT_MAX_CONCURRENT` | `4` | How many evaluations run at once; extra commands wait. Worst-case sandbox memory is `NU_BOT_MEMORY_MB × NU_BOT_MAX_CONCURRENT`. |
 | `NU_BOT_TABLE_WIDTH` | `80` | Width tables are rendered at. Wider tables wrap badly in Discord, especially on mobile. |
+| `NU_BOT_MAX_MESSAGES` | `5` | The most Discord messages one reply may take, from 1 to 10. Long output is split between lines; what doesn't fit is cut off. |
 
 The numbers must be whole numbers. The bot refuses to start if one isn't, or if
 a quick test run fails with these limits (a memory cap too small for Nushell to
@@ -218,9 +222,11 @@ Discord ──/nu──▶ src/main.rs (serenity EventHandler::interaction_creat
                    │  "ok\n<output>" | "error\n<diagnostic>" | trap
                    ▼
                  src/message.rs  format_reply: code + output in code blocks,
-                   │             neutralise backticks, fit in 2000 chars
+                   │             neutralise backticks, split into messages
+                   │             of at most 2000 chars (NU_BOT_MAX_MESSAGES)
                    ▼
-Discord ◀──edit the "thinking..." reply (mentions disabled)
+Discord ◀──edit the "thinking..." reply, then send the rest as follow-ups
+           (mentions disabled on every message)
 ```
 
 | Path | What it is |
@@ -282,8 +288,8 @@ registered. That file also explains each exclusion. For example, `source`,
 `use` and `module` read files while parsing.
 
 Reply formatting is hardened too. Output can't break out of the code block,
-can't ping anyone (all mentions are disabled), and is cut to Discord's message
-size.
+can't ping anyone (all mentions are disabled), and takes at most
+`NU_BOT_MAX_MESSAGES` messages of Discord's maximum size.
 
 What's left: the bot itself is a normal program that talks to Discord, and the
 sandbox is only as strong as wasmtime. Run it under a low-privilege account,

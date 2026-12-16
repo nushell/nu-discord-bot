@@ -48,8 +48,8 @@ const MAX_WASM_STACK: usize = 16 * 1024 * 1024;
 const HOST_THREAD_STACK: usize = 4 * MAX_WASM_STACK;
 
 /// Upper bound on what the guest may write to stdout. The guest truncates its
-/// own output well below this; this cap is the host-enforced guarantee.
-const MAX_STDOUT_BYTES: usize = 64 * 1024;
+/// own output below this (to 80 KiB); this cap is the host-enforced guarantee.
+const MAX_STDOUT_BYTES: usize = 96 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -789,7 +789,9 @@ mod tests {
             "seq 1 100_000_000 | collect | length",
         ] {
             let result = run(src);
-            println!("{}\n", crate::message::format_reply(src, &result));
+            for message in crate::message::format_reply(src, &result, 5) {
+                println!("{message}\n");
+            }
         }
     }
 }

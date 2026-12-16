@@ -19,8 +19,10 @@ use std::io::{Read, Write};
 
 const DEFAULT_TABLE_WIDTH: usize = 80;
 
-/// The host only ever shows ~2000 characters; don't send it megabytes.
-const MAX_OUTPUT_BYTES: usize = 32 * 1024;
+/// The host shows at most 10 Discord messages of 2000 characters
+/// (`MAX_MESSAGES` in the bot's `src/message.rs`), and a character is at most
+/// 4 bytes, so this is always enough; don't send it megabytes.
+const MAX_OUTPUT_BYTES: usize = 80 * 1024;
 
 fn main() {
     let table_width = std::env::args()

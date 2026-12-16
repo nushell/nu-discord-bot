@@ -424,7 +424,7 @@ Error: nu::parser::operator_incompatible_types
 ## Help
 
 `help commands` lists everything available, and `help <command>` explains
-one (long help gets cut off at Discord's 2,000-character limit).
+one (long help carries on over several messages, and is cut off after five).
 
 ```nu
 help commands | where category == formats | get name | str join ", "

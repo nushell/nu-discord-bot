@@ -2,7 +2,6 @@ mod message;
 mod sandbox;
 
 use std::env;
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -10,14 +9,15 @@ use std::time::Duration;
 use serenity::all::{
     ActionRowComponent, Client, Command, CommandInteraction, CommandOptionType, Context,
     CreateActionRow, CreateAllowedMentions, CreateCommand, CreateCommandOption, CreateInputText,
-    CreateInteractionResponse, CreateInteractionResponseMessage, CreateModal,
-    EditInteractionResponse, EventHandler, GatewayIntents, InputTextStyle, Interaction,
-    ModalInteraction, Ready,
+    CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage,
+    CreateModal, EditInteractionResponse, EventHandler, GatewayIntents, InputTextStyle,
+    Interaction, ModalInteraction, Ready,
 };
 use serenity::async_trait;
+use serenity::builder::Builder;
 use tokio::sync::Semaphore;
 
-use message::{extract_code, format_reply};
+use message::{MAX_MESSAGES, extract_code, format_reply};
 use sandbox::{EvalError, Limits, Sandbox};
 
 const COMMAND_NAME: &str = "nu";
@@ -55,6 +55,8 @@ fn code_modal() -> CreateModal {
 struct Handler {
     sandbox: Sandbox,
     limits: Limits,
+    /// The most messages one reply may take.
+    max_messages: usize,
     /// Caps how many evaluations run at once, so a burst of commands can't
     /// spawn an unbounded number of busy threads.
     permits: Arc<Semaphore>,
@@ -77,15 +79,15 @@ impl Handler {
             .unwrap_or_else(|e| Err(EvalError::Crashed(e.to_string())))
     }
 
-    async fn reply_for(&self, user: &str, input: &str) -> String {
+    async fn reply_for(&self, user: &str, input: &str) -> Vec<String> {
         let Some(code) = extract_code(input) else {
-            return "There was no code to run.".into();
+            return vec!["There was no code to run.".into()];
         };
         let result = self.run(code).await;
         if let Err(EvalError::Crashed(why)) = &result {
             eprintln!("sandbox crashed on code from {user}: {why}");
         }
-        format_reply(code, &result)
+        format_reply(code, &result, self.max_messages)
     }
 
     async fn on_command(&self, ctx: &Context, command: &CommandInteraction) {
@@ -109,7 +111,7 @@ impl Handler {
             return;
         }
         let reply = self.reply_for(&command.user.name, code).await;
-        send_reply(move |message| command.edit_response(ctx, message), reply).await;
+        send_reply(ctx, &command.token, reply).await;
     }
 
     async fn on_modal(&self, ctx: &Context, modal: &ModalInteraction) {
@@ -131,7 +133,7 @@ impl Handler {
             return;
         }
         let reply = self.reply_for(&modal.user.name, code).await;
-        send_reply(move |message| modal.edit_response(ctx, message), reply).await;
+        send_reply(ctx, &modal.token, reply).await;
     }
 }
 
@@ -149,26 +151,41 @@ fn thinking() -> CreateInteractionResponse {
 /// Shown instead of the reply if Discord won't take it.
 const REPLY_FAILED: &str = "Sorry, the reply couldn't be sent.";
 
-/// Replace "thinking..." with the reply. If Discord rejects it, try once more
-/// with a short message, so the user isn't left looking at "thinking...".
-async fn send_reply<T, F, Fut>(edit: F, reply: String)
-where
-    F: Fn(EditInteractionResponse) -> Fut,
-    Fut: Future<Output = serenity::Result<T>>,
-{
-    if let Err(err) = edit(reply_message(reply)).await {
+/// Replace "thinking..." with the first message of the reply, then send the
+/// rest as follow-ups, in order. `token` is the interaction's.
+///
+/// If Discord rejects the first message, try once more with a short one, so
+/// the user isn't left looking at "thinking...". If it rejects a follow-up,
+/// the rest aren't sent.
+async fn send_reply(ctx: &Context, token: &str, reply: Vec<String>) {
+    // Never ping anyone, whatever the output contains (@everyone, roles,
+    // users): every message gets this.
+    let no_pings = CreateAllowedMentions::new;
+    let edit = |content: String| {
+        EditInteractionResponse::new()
+            .content(content)
+            .allowed_mentions(no_pings())
+            .execute(ctx, token)
+    };
+
+    let mut messages = reply.into_iter();
+    let first = messages.next().unwrap_or_else(|| REPLY_FAILED.into());
+    if let Err(err) = edit(first).await {
         eprintln!("error sending reply: {err}");
-        if let Err(err) = edit(reply_message(REPLY_FAILED.into())).await {
+        if let Err(err) = edit(REPLY_FAILED.into()).await {
             eprintln!("error sending the short reply instead: {err}");
         }
+        return;
     }
-}
-
-fn reply_message(reply: String) -> EditInteractionResponse {
-    EditInteractionResponse::new()
-        .content(reply)
-        // Never ping anyone, whatever the output contains (@everyone, roles, users).
-        .allowed_mentions(CreateAllowedMentions::new())
+    for message in messages {
+        let followup = CreateInteractionResponseFollowup::new()
+            .content(message)
+            .allowed_mentions(no_pings());
+        if let Err(err) = followup.execute(ctx, (None, token)).await {
+            eprintln!("error sending the rest of a reply: {err}");
+            return;
+        }
+    }
 }
 
 #[async_trait]
@@ -258,6 +275,12 @@ fn main() {
         )),
     }
     let max_concurrent = env_parse("NU_BOT_MAX_CONCURRENT", 4usize).max(1);
+    let max_messages = env_parse("NU_BOT_MAX_MESSAGES", 5usize);
+    if !(1..=MAX_MESSAGES).contains(&max_messages) {
+        fail(&format!(
+            "NU_BOT_MAX_MESSAGES={max_messages} must be from 1 to {MAX_MESSAGES}."
+        ));
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -268,6 +291,7 @@ fn main() {
         let handler = Handler {
             sandbox,
             limits,
+            max_messages,
             permits: Arc::new(Semaphore::new(max_concurrent)),
             registered: AtomicBool::new(false),
         };
