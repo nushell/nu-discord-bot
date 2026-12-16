@@ -36,8 +36,8 @@ cd C:\nu-discord-bot
 .\nu-discord-bot.exe
 ```
 
-Wait for `Registered the /nu command.`, try `/nu code: 1 + 1` in Discord, then
-press Ctrl+C.
+Wait for `Registered the /nu command.`, try `/nu code: version` in Discord (it
+shows which Nushell the bot runs), then press Ctrl+C.
 
 ## 3. Run it under a low-privilege account
 

@@ -7,13 +7,16 @@
 // `ShellError` is nushell's own (large) error type; boxing it here gains nothing.
 #![allow(clippy::result_large_err)]
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use nu_engine::eval_block;
 use nu_parser::parse;
 use nu_protocol::{
-    PipelineData, ShellError, Span, Value,
+    IntoValue, NU_VARIABLE_ID, PipelineData, ShellError, Span, UseAnsiColoring, Value,
     debugger::WithoutDebug,
     engine::{EngineState, Stack, StateWorkingSet},
-    format_cli_error, ir,
+    format_cli_error, ir, record,
 };
 
 use crate::context::create_sandboxed_context;
@@ -24,9 +27,20 @@ use crate::vfs;
 /// `Ok` holds the rendered output (empty if the code produced nothing),
 /// `Err` holds a rendered nushell diagnostic (parse, compile or runtime).
 pub fn evaluate(source: &str, table_width: usize) -> Result<String, String> {
+    // Discord can't show ANSI escapes (colours), so remove any the code
+    // produced: `ansi red`, say, or `table` after turning colours on.
+    match evaluate_unstripped(source, table_width) {
+        Ok(out) => Ok(strip_ansi(out)),
+        Err(err) => Err(strip_ansi(err)),
+    }
+}
+
+fn evaluate_unstripped(source: &str, table_width: usize) -> Result<String, String> {
+    let started = Instant::now();
     let mut engine_state = create_sandboxed_context();
     // Start from the staged files, whatever an earlier evaluation saved.
     vfs::reset();
+    let startup_time = started.elapsed();
 
     // Parse and compile.
     let block = {
@@ -48,9 +62,7 @@ pub fn evaluate(source: &str, table_width: usize) -> Result<String, String> {
     };
 
     // Evaluate, capturing output as values instead of printing it.
-    let mut stack = Stack::new().collect_value();
-    // The in-memory filesystem's current directory (see fs_commands.rs).
-    stack.add_env_var("PWD".into(), Value::string(vfs::ROOT, Span::unknown()));
+    let mut stack = starting_stack(&engine_state, startup_time);
     let output =
         eval_block::<WithoutDebug>(&engine_state, &mut stack, &block, PipelineData::empty())
             .map_err(|err| shell_error(&engine_state, &err))?
@@ -58,6 +70,80 @@ pub fn evaluate(source: &str, table_width: usize) -> Result<String, String> {
 
     render(&engine_state, &mut stack, output, table_width)
         .map_err(|err| shell_error(&engine_state, &err))
+}
+
+/// The stack every run starts with, which is where `$env` and `$nu` come from.
+///
+/// Nushell normally fills these from the host: its environment variables,
+/// config file paths, process id and so on. Here they describe the sandbox
+/// instead, so nothing about the host shows up.
+fn starting_stack(engine_state: &EngineState, startup_time: Duration) -> Stack {
+    let span = Span::unknown();
+    let mut stack = Stack::new().collect_value();
+
+    // The in-memory filesystem's current directory (see fs_commands.rs).
+    stack.add_env_var("PWD".into(), Value::string(vfs::ROOT, span));
+    // `~` is the root of the in-memory filesystem too.
+    stack.add_env_var("HOME".into(), Value::string(vfs::ROOT, span));
+    if let Some(version) = nu_version(engine_state, &mut stack) {
+        stack.add_env_var("NU_VERSION".into(), Value::string(version, span));
+    }
+    // Nushell keeps its settings in `$env.config`. Changing them works as
+    // usual (`$env.config.table.mode = "light"`); see `render`.
+    stack.add_env_var(
+        "config".into(),
+        engine_state.get_config().as_ref().clone().into_value(span),
+    );
+
+    // Nushell computes `$nu` with calls that panic under WASI (the temp
+    // directory and the process id), so it's set here instead. Closures and
+    // custom commands find it by looking it up in their caller's stack.
+    stack.add_var(NU_VARIABLE_ID, nu_constant(startup_time, span));
+
+    stack
+}
+
+/// The Nushell version, as the `version` command reports it.
+fn nu_version(engine_state: &EngineState, stack: &mut Stack) -> Option<String> {
+    let decl_id = engine_state.find_decl(b"version", &[])?;
+    let command = engine_state.get_decl(decl_id);
+    let span = Span::unknown();
+    let output = ir::Call::build(decl_id, span)
+        .with(stack, |stack, call| {
+            command.run(engine_state, stack, call, PipelineData::empty())
+        })
+        .ok()?
+        .into_value(span)
+        .ok()?;
+    output.get_data_by_key("version")?.coerce_into_string().ok()
+}
+
+/// `$nu` in the sandbox. Real Nushell also lists config file paths,
+/// `temp-dir`, `pid` and `current-exe`; the sandbox has none of those.
+fn nu_constant(startup_time: Duration, span: Span) -> Value {
+    // Rust's std reports an empty OS name and family under WASI.
+    let (os_name, os_family) = if cfg!(target_os = "wasi") {
+        ("wasi", "wasm")
+    } else {
+        (std::env::consts::OS, std::env::consts::FAMILY)
+    };
+    let os_info = record! {
+        "name" => Value::string(os_name, span),
+        "arch" => Value::string(std::env::consts::ARCH, span),
+        "family" => Value::string(os_family, span),
+    };
+    let startup_nanos = startup_time.as_nanos().try_into().unwrap_or(i64::MAX);
+    Value::record(
+        record! {
+            "home-dir" => Value::string(vfs::ROOT, span),
+            "os-info" => Value::record(os_info, span),
+            "startup-time" => Value::duration(startup_nanos, span),
+            "is-interactive" => Value::bool(false, span),
+            "is-login" => Value::bool(false, span),
+            "history-enabled" => Value::bool(false, span),
+        },
+        span,
+    )
 }
 
 /// Render pipeline output the way the REPL would, via the `table` command.
@@ -71,7 +157,14 @@ fn render(
         return Ok(String::new());
     }
 
-    let config = engine_state.get_config().clone();
+    // Code can change the settings with `$env.config`, which nushell then
+    // keeps on the stack. Use those, but never colour the output: Discord
+    // code blocks can't show ANSI escapes.
+    let mut config = stack.get_config(engine_state).as_ref().clone();
+    config.use_ansi_coloring = UseAnsiColoring::False;
+    let config = Arc::new(config);
+    stack.config = Some(config.clone());
+
     let table = match engine_state.table_decl_id {
         Some(decl_id) => {
             let command = engine_state.get_decl(decl_id);
@@ -92,6 +185,48 @@ fn render(
     };
 
     table.collect_string("", &config)
+}
+
+/// Remove ANSI escape sequences, leaving everything else (tabs and carriage
+/// returns included) alone. Nushell's own helper strips those too.
+fn strip_ansi(text: String) -> String {
+    if !text.contains('\x1b') {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI (colours, cursor movement): ESC [ parameters, then a final
+            // byte from @ to ~.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC (titles, links): ESC ] ..., ended by BEL or ESC \.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            // Anything else is ESC plus one character.
+            _ => {}
+        }
+    }
+    out
 }
 
 fn shell_error(engine_state: &EngineState, err: &ShellError) -> String {
@@ -176,13 +311,73 @@ mod tests {
             "http get x",
             "exit",
             "print hi",
-            "version",
         ] {
             assert!(
                 evaluate(cmd, 80).is_err(),
                 "{cmd:?} should not be available"
             );
         }
+    }
+
+    #[test]
+    fn version_env_and_nu() {
+        let version = ok("version | get version");
+        assert!(version.trim().contains('.'), "{version}");
+        assert_eq!(ok("$env.NU_VERSION"), version);
+        assert_eq!(
+            ok("$env | columns | str join ','").trim(),
+            "HOME,NU_VERSION,PWD,config"
+        );
+        assert_eq!(ok("$env.HOME").trim(), "/");
+        assert_eq!(ok("$env.config.table.mode").trim(), "rounded");
+
+        // `$nu` works at the top level, in closures and in custom commands.
+        for src in [
+            "$nu.home-dir",
+            "do { $nu.home-dir }",
+            "[1] | each { $nu.home-dir } | first",
+            "def f [] { $nu.home-dir }; f",
+            "def f [] { do { $nu.home-dir } }; f",
+        ] {
+            assert_eq!(ok(src).trim(), "/", "{src}");
+        }
+        assert_eq!(ok("$nu.is-interactive").trim(), "false");
+        assert_eq!(ok("$nu.startup-time | describe").trim(), "duration");
+    }
+
+    #[test]
+    fn config_changes_apply_without_colour() {
+        let light = ok("$env.config.table.mode = 'light'; [[a]; [1]]");
+        assert!(light.contains('─') && !light.contains('╭'), "{light}");
+        let plain = ok("$env.config.use_ansi_coloring = true; [[a]; [1]]");
+        assert!(
+            plain.contains('╭') && !plain.contains('\u{1b}'),
+            "{plain:?}"
+        );
+        // Colours the code asks for itself are removed too.
+        for src in [
+            "$env.config.use_ansi_coloring = true; [[a]; [1]] | table",
+            "$env.config.use_ansi_coloring = true; ls | table --expand",
+            "$'(ansi red)red(ansi reset)'",
+        ] {
+            let out = ok(src);
+            assert!(!out.contains('\u{1b}'), "{src}: {out:?}");
+        }
+        let err = evaluate("error make {msg: $'(ansi red)boom'}", 80).unwrap_err();
+        assert!(err.contains("boom") && !err.contains('\u{1b}'), "{err:?}");
+    }
+
+    #[test]
+    fn strips_only_ansi_escapes() {
+        assert_eq!(
+            strip_ansi("\x1b[1;31mred\x1b[0m\tok\r\n".into()),
+            "red\tok\r\n"
+        );
+        assert_eq!(
+            strip_ansi("\x1b]8;;https://nushell.sh\x1b\\link\x1b]8;;\x07!".into()),
+            "link!"
+        );
+        assert_eq!(strip_ansi("plain".into()), "plain");
     }
 
     #[test]

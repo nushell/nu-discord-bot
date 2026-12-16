@@ -68,13 +68,30 @@ commands need its `os` feature, which doesn't build for WebAssembly.
 To change the sample files, edit `sandbox/files/` and rebuild. Keep them
 small: they're compiled into the bot and every run gets its own copy.
 
+### `$env`, `$nu` and `version`
+
+Nushell normally fills `$env` and `$nu` from the machine it runs on. In the
+sandbox they describe the sandbox instead:
+
+- `$env` holds `PWD` and `HOME` (both `/`, the in-memory filesystem's root),
+  `NU_VERSION` and `config`. Changing settings works, for example
+  `$env.config.table.mode = "light"`, but colours always stay off.
+- `$nu` has `home-dir`, `os-info` (`wasi`, `wasm32`), `startup-time` and
+  the `is-interactive`/`is-login`/`history-enabled` flags. There are no config
+  file paths, `temp-dir`, `pid` or `current-exe`, since the sandbox has none.
+  `$nu` is set when the code starts running, so it can't be used in a `const`
+  (`let` works).
+- `version` is Nushell's own. Besides the Nushell version, it shows how the
+  sandbox was built: the Rust version, the build time (with its UTC offset) and
+  the OS it was compiled on, which is usually the machine hosting the bot.
+
 ### What's not available
 
 By design: the network, other programs and the terminal (`http`, `^cmd`,
 `ps`, `sys`, ...); file commands beyond the five above (`rm`, `mkdir`, `cp`,
 `mv`, `glob`, `path exists`, ...) and redirection to files (`o> file`; use
-`save`); `use`/`source`/`module`; `print`, `version`, `par-each` and background
-jobs. `sandbox/src/context.rs` explains each one.
+`save`); `use`/`source`/`module`; `print`, `par-each` and background jobs.
+`sandbox/src/context.rs` explains each one.
 
 ## Running it
 

@@ -478,6 +478,22 @@ mod tests {
         }
     }
 
+    /// `version`, `$env` and `$nu` work, and describe the sandbox rather
+    /// than the host.
+    #[test]
+    fn version_env_and_nu_describe_the_sandbox() {
+        assert_eq!(ok("version | get build_target").trim(), "wasm32-wasip1");
+        assert_eq!(ok("$env.NU_VERSION"), ok("version | get version"));
+        assert_eq!(
+            ok("$env | columns | str join ','").trim(),
+            "HOME,NU_VERSION,PWD,config"
+        );
+        assert_eq!(ok("$nu.os-info.name").trim(), "wasi");
+        assert_eq!(ok("$nu.home-dir").trim(), "/");
+        let nu = ok("$nu | to nuon");
+        assert!(!nu.contains(env!("CARGO_MANIFEST_DIR")), "{nu}");
+    }
+
     /// The file commands only see the in-memory filesystem: host files can't
     /// be read, and saved files never reach the host.
     #[test]

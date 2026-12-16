@@ -32,11 +32,14 @@
 //! * `job *`, `par-each`: they need threads, which the sandbox doesn't have.
 //! * `config *`, `load-env`, `with-env`, `debug env`, `debug info`,
 //!   `view files`, `inspect` (writes to stderr), `tee` (can write to stdout),
-//!   `is-admin`, `version` (leaks build/host details), `tutor`.
+//!   `is-admin`, `tutor`.
 //!
 //! The host's environment (including `DISCORD_TOKEN`) is never visible here:
 //! the WebAssembly instance gets an empty environment, and the engine doesn't
-//! import it anyway.
+//! import it anyway. `$env` and `$nu` start with sandbox values instead (see
+//! `eval.rs`). `version` is registered. Besides the Nushell version it
+//! reports how the sandbox was built: the Rust version, the build time and the
+//! OS it was compiled on, which is usually the machine hosting the bot.
 
 use crate::fs_commands;
 use nu_cmd_extra::*;
@@ -98,6 +101,7 @@ pub fn create_sandboxed_context() -> EngineState {
             ScopeVariables,
             Try,
             TypeKeyword,
+            Version,
             While,
         };
 
