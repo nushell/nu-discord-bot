@@ -231,6 +231,7 @@ fn classify(err: wasmtime::Error, store: &Store<State>) -> EvalError {
         return match trap {
             Trap::Interrupt => EvalError::Timeout,
             Trap::StackOverflow => EvalError::StackOverflow,
+            Trap::MemoryOutOfBounds if overflowed_shadow_stack(&err) => EvalError::StackOverflow,
             _ => EvalError::Crashed(format!("{err:?}")),
         };
     }
@@ -243,6 +244,24 @@ fn classify(err: wasmtime::Error, store: &Store<State>) -> EvalError {
         return EvalError::OutOfMemory;
     }
     EvalError::Crashed(text)
+}
+
+/// Whether a memory fault came from the guest overflowing its shadow stack:
+/// the Rust stack it keeps in linear memory (`GUEST_STACK_BYTES` in build.rs).
+/// rustc puts that stack at the very bottom of memory, so overflowing it
+/// wraps the stack pointer round to just under 4 GiB, and the next access
+/// faults there. Code gets this far by raising `$env.config.recursion_limit`
+/// and recursing.
+fn overflowed_shadow_stack(err: &wasmtime::Error) -> bool {
+    // wasmtime only exposes the address in the message: "memory fault at
+    // wasm address 0x... in linear memory of size 0x...".
+    let text = format!("{err:?}");
+    let Some((_, rest)) = text.split_once("memory fault at wasm address 0x") else {
+        return false;
+    };
+    let hex: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+    // Within 16 MiB (the shadow stack's size) of 4 GiB.
+    u64::from_str_radix(&hex, 16).is_ok_and(|addr| addr >= 0xFF00_0000)
 }
 
 #[cfg(test)]
@@ -591,6 +610,12 @@ mod tests {
     #[test]
     fn recursion_is_contained() {
         assert!(run("def f [] { f }; f").is_err());
+        // Without nushell's own limit, the guest runs out of stack instead.
+        let unlimited = run("$env.config.recursion_limit = 100000; def f [] { f }; f");
+        assert!(
+            matches!(unlimited, Err(EvalError::StackOverflow)),
+            "{unlimited:?}"
+        );
         assert!(run("def f [n] { if $n == 0 { 0 } else { 1 + (f ($n - 1)) } }; f 40").is_ok());
     }
 
