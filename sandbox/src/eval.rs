@@ -505,6 +505,27 @@ mod tests {
     }
 
     #[test]
+    fn save_writes_text_as_it_is() {
+        assert_eq!(
+            ok("{a: 1} | to json | save x.json; open x.json | get a").trim(),
+            "1"
+        );
+        assert_eq!(
+            ok("open data/people.csv | to json | save p.json; open p.json | length").trim(),
+            "8"
+        );
+        assert_eq!(
+            ok("\"a,b\\n1,2\" | save x.csv; open x.csv | get b.0").trim(),
+            "2"
+        );
+        // Tables and records are still converted by extension.
+        assert_eq!(
+            ok("{a: 1} | save y.json; open y.json --raw | from json | get a").trim(),
+            "1"
+        );
+    }
+
+    #[test]
     fn cd_and_pwd() {
         assert_eq!(ok("pwd").trim(), "/");
         assert_eq!(ok("$env.PWD").trim(), "/");

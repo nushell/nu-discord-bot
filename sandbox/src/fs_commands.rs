@@ -467,7 +467,7 @@ impl Command for Save {
     }
 
     fn extra_description(&self) -> &str {
-        "This is the Discord sandbox's own version of `save`. Structured data is converted with the matching `to <extension>` command when there is one. Saved files only last until the reply is sent."
+        "This is the Discord sandbox's own version of `save`. Text is saved as it is; other data is converted with the matching `to <extension>` command when there is one. Saved files only last until the reply is sent."
     }
 
     fn signature(&self) -> Signature {
@@ -517,7 +517,15 @@ impl Command for Save {
         let target: Spanned<String> = call.req(engine_state, stack, 0)?;
         let path = vfs::resolve(&current_dir(engine_state, stack), &target.item);
 
-        let converter = if raw {
+        // Like Nushell's own `save`: text and byte streams are written as
+        // they are (so `to json | save x.json` works); only other values go
+        // through `to <ext>`.
+        let as_is = raw
+            || matches!(
+                input,
+                PipelineData::Value(Value::String { .. }, ..) | PipelineData::ByteStream(..)
+            );
+        let converter = if as_is {
             None
         } else {
             find_converter(engine_state, "to", vfs::file_name(&path))

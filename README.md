@@ -53,7 +53,7 @@ logs/app.log
 
 These commands work on it: `ls`, `open`, `save`, `cd` and `pwd`. `open` parses
 files by extension the way Nushell does (with `from csv`, `from json`, ...),
-so `open data/people.csv` gives a table. `save` converts by extension too, and
+so `open data/people.csv` gives a table. `save` converts tables and records by extension too (text is saved as it is), and
 the saved file can be opened again later in the same code:
 
 ```nu
